@@ -202,7 +202,7 @@ def prune(debs, keep):
 
 def pool_name(deb):
     version = deb.version.split(":", 1)[-1]
-    return f"pool/main/{deb.package[0]}/{deb.package}/{deb.package}_{version}_{deb.arch}.deb"
+    return f"pool/main/{deb.package}/{deb.package}_{version}_{deb.arch}.deb"
 
 
 def packages_stanza(deb):

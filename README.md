@@ -24,6 +24,8 @@ Required repository secrets (names only):
 
 Required Pages settings: Source "GitHub Actions", custom domain `apt.alexgor.com`, Enforce HTTPS.
 
+Every program lives in its own folder of the package pool: `pool/main/<package>/`.
+
 Add a program: append an entry to `sources` in `config.json` (`repo`, `packages` allowlist, `prereleases`). A release is picked up when it has `.deb` assets whose control `Package` is in the allowlist and whose `Architecture` is listed in `architectures` or is `all`.
 
 `state/last-check.txt` is a marker the workflow refreshes every 14 days so GitHub does not disable the scheduled run.

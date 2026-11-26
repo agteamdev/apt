@@ -11,7 +11,7 @@
     {
       "repo": "al3xg0r/protondrive-gui",
       "packages": ["protondrive-gui"],
-      "prereleases": true
+      "prereleases": false
     },
     {
       "repo": "agteamdev/syscleaner",
