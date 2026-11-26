@@ -8,8 +8,8 @@ Debian 12+, Ubuntu 22.04+, Linux Mint 21+:
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-sudo curl -fsSL https://apt.alexgor.com/key.asc -o /etc/apt/keyrings/agteam.asc
-sudo curl -fsSL https://apt.alexgor.com/agteam.sources -o /etc/apt/sources.list.d/agteam.sources
+sudo curl -fsSL https://apt.alexgor.com/key.asc -o /etc/apt/keyrings/agteamdev.asc
+sudo curl -fsSL https://apt.alexgor.com/agteamdev.sources -o /etc/apt/sources.list.d/agteamdev.sources
 sudo apt update
 ```
 

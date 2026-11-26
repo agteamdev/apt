@@ -318,9 +318,9 @@ def write_site_files(config, debs, out, fingerprint):
         f"URIs: {base}/\n"
         f"Suites: {suite}\n"
         f"Components: {component}\n"
-        "Signed-By: /etc/apt/keyrings/agteam.asc\n"
+        "Signed-By: /etc/apt/keyrings/agteamdev.asc\n"
     )
-    (out / "agteam.sources").write_text(sources)
+    (out / "agteamdev.sources").write_text(sources)
 
     spaced = " ".join(fingerprint[i:i + 4] for i in range(0, len(fingerprint), 4))
     rows = "\n".join(
@@ -344,8 +344,8 @@ td, th {{ padding: .2rem .8rem .2rem 0; text-align: left; }}
 <h1>{html.escape(config['label'])}</h1>
 <p>Add the repository (Debian 12+, Ubuntu 22.04+):</p>
 <pre>sudo install -d -m 0755 /etc/apt/keyrings
-sudo curl -fsSL {base}/key.asc -o /etc/apt/keyrings/agteam.asc
-sudo curl -fsSL {base}/agteam.sources -o /etc/apt/sources.list.d/agteam.sources
+sudo curl -fsSL {base}/key.asc -o /etc/apt/keyrings/agteamdev.asc
+sudo curl -fsSL {base}/agteamdev.sources -o /etc/apt/sources.list.d/agteamdev.sources
 sudo apt update</pre>
 <p>Then install a package with <code>sudo apt install &lt;package&gt;</code>. Updates arrive with <code>sudo apt upgrade</code>.</p>
 <p>Signing key fingerprint: <code>{spaced}</code></p>
