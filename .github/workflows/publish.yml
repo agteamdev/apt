@@ -25,6 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Refuse to run if a private key file is committed
+        run: |
+          if grep -rIl --exclude-dir=.git --exclude-dir=.github -e '-----BEGIN PGP PRIVATE' .; then
+            echo "::error::A private key file is present in the repository"
+            exit 1
+          fi
+
       - name: Build and sign the repository
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

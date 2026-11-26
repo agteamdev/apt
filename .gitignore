@@ -1,1 +1,7 @@
 _site/
+*.asc
+*.gpg
+*.key
+*.pem
+*private*
+.env
