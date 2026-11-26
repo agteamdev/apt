@@ -1,6 +1,6 @@
-# AGTeam APT
+# AG TEAM DEV APT
 
-Signed APT repository for AGTeam programs.
+Signed APT repository for AG TEAM DEV programs.
 
 ## Add the repository
 

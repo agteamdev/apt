@@ -1,7 +1,7 @@
 {
-  "origin": "AGTeam",
-  "label": "AGTeam APT",
-  "description": "AGTeam software repository",
+  "origin": "AG TEAM DEV",
+  "label": "AG TEAM DEV APT",
+  "description": "AG TEAM DEV software repository",
   "base_url": "https://apt.alexgor.com",
   "suite": "stable",
   "component": "main",
