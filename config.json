@@ -1,0 +1,22 @@
+{
+  "origin": "AGTeam",
+  "label": "AGTeam APT",
+  "description": "AGTeam software repository",
+  "base_url": "https://apt.alexgor.com",
+  "suite": "stable",
+  "component": "main",
+  "architectures": ["amd64", "arm64"],
+  "keep_versions": 3,
+  "sources": [
+    {
+      "repo": "al3xg0r/protondrive-gui",
+      "packages": ["protondrive-gui"],
+      "prereleases": true
+    },
+    {
+      "repo": "agteamdev/syscleaner",
+      "packages": ["syscleaner"],
+      "prereleases": false
+    }
+  ]
+}
