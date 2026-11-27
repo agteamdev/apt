@@ -417,6 +417,7 @@ table { width: 100%; margin-top: .6rem; border-collapse: collapse; font-size: .9
 th, td { padding: .4rem .5rem .4rem 0; text-align: left; border-top: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 500; }
 td.ver { font-family: var(--mono); }
+.more { margin: .8rem 0 0; color: var(--muted); font-size: .9rem; }
 .empty { padding: 1rem 1.2rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; }
 footer { margin-top: 3rem; color: var(--muted); font-size: .9rem; }
 footer code { font-family: var(--mono); word-break: break-word; }
@@ -493,7 +494,7 @@ def arch_order(arch):
     return (arch == "all", arch)
 
 
-def group_packages(debs):
+def group_packages(debs, repos):
     """Group files by package: newest version first, architectures per version."""
     groups = {}
     for deb in debs:
@@ -510,6 +511,7 @@ def group_packages(debs):
             "name": name,
             "description": newest.description,
             "homepage": newest.homepage,
+            "repo": repos.get(name, ""),
             "versions": [
                 (v, sorted({d.arch for d in members if d.version == v}, key=arch_order))
                 for v in versions
@@ -547,6 +549,9 @@ def render_package(package, index):
             f"<details><summary>Older versions ({len(older)})</summary>"
             f"<table><tr><th>Version</th><th>Architectures</th></tr>{rows}</table></details>"
         )
+    if package["repo"]:
+        url = html.escape(f"https://github.com/{package['repo']}/releases", quote=True)
+        parts.append(f'<p class="more">Even older versions are listed in <a href="{url}" rel="noopener">all releases on GitHub</a>.</p>')
     parts.append("</section>")
     return "\n".join(parts)
 
@@ -562,7 +567,8 @@ def write_site_files(config, debs, out, fingerprint):
     )
     (out / "agteamdev.sources").write_text(sources)
 
-    packages = group_packages(debs)
+    repos = {name: source["repo"] for source in config["sources"] for name in source["packages"]}
+    packages = group_packages(debs, repos)
     if packages:
         body = "\n".join(render_package(p, i) for i, p in enumerate(packages, 1))
     else:
