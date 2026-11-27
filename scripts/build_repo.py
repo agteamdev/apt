@@ -14,6 +14,7 @@ import html
 import json
 import os
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,8 @@ class Deb:
         self.package = fields.get("package", "")
         self.version = fields.get("version", "")
         self.arch = fields.get("architecture", "")
+        self.description = fields.get("description", "")
+        self.homepage = fields.get("homepage", "")
         self.size = path.stat().st_size
         self.sha256 = sha256_file(path)
         self.rel_path = ""
@@ -310,52 +313,269 @@ def sign(dist, out):
 
 # ---------------------------------------------------------------- site files
 
-def write_site_files(config, debs, out, fingerprint):
-    base = config["base_url"].rstrip("/")
-    suite, component = config["suite"], config["component"]
-    sources = (
-        "Types: deb\n"
-        f"URIs: {base}/\n"
-        f"Suites: {suite}\n"
-        f"Components: {component}\n"
-        "Signed-By: /etc/apt/keyrings/agteamdev.asc\n"
-    )
-    (out / "agteamdev.sources").write_text(sources)
-
-    spaced = " ".join(fingerprint[i:i + 4] for i in range(0, len(fingerprint), 4))
-    rows = "\n".join(
-        f"<tr><td>{html.escape(d.package)}</td><td>{html.escape(d.version)}</td><td>{html.escape(d.arch)}</td></tr>"
-        for d in sorted(debs, key=lambda d: (d.package, d.arch, d.version))
-    ) or '<tr><td colspan="3">No packages published yet.</td></tr>'
-    page = f"""<!doctype html>
+PAGE = string.Template("""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(config['label'])}</title>
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="$description">
+<title>$label</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f56c4'/%3E%3Ctext x='16' y='22' font-size='15' font-family='sans-serif' font-weight='700' text-anchor='middle' fill='white'%3EAG%3C/text%3E%3C/svg%3E">
 <style>
-:root {{ color-scheme: light dark; }}
-body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }}
-pre {{ background: rgba(127,127,127,.15); padding: .8rem; overflow-x: auto; }}
-td, th {{ padding: .2rem .8rem .2rem 0; text-align: left; }}
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1b2330;
+  --muted: #566275;
+  --line: #d9dee6;
+  --accent: #1f56c4;
+  --accent-text: #ffffff;
+  --code-bg: #eef1f5;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161b24;
+    --surface: #1d2430;
+    --text: #e6eaf1;
+    --muted: #9aa6b8;
+    --line: #2c3646;
+    --accent: #8db1ff;
+    --accent-text: #0f1a33;
+    --code-bg: #121720;
+  }
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  padding: 3rem 1.25rem 4rem;
+  font: 1rem/1.6 var(--sans);
+  color: var(--text);
+  background: var(--bg);
+}
+main { max-width: 44rem; margin: 0 auto; }
+h1 { margin: 0 0 .4rem; font-size: 2.1rem; line-height: 1.15; letter-spacing: -.02em; }
+h2 { margin: 2.6rem 0 .8rem; font-size: 1.3rem; line-height: 1.3; }
+h3 { margin: 0; font-size: 1.1rem; line-height: 1.3; }
+p { margin: 0 0 .9rem; }
+.lead { color: var(--muted); font-size: 1.1rem; }
+.muted { color: var(--muted); }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.code { position: relative; margin: 0 0 1rem; }
+.code pre {
+  margin: 0;
+  padding: .95rem 5.2rem .95rem 1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: .9rem/1.65 var(--mono);
+}
+.code button {
+  position: absolute;
+  top: .5rem;
+  right: .5rem;
+  padding: .3rem .75rem;
+  font: .85rem/1.3 var(--sans);
+  color: var(--accent-text);
+  background: var(--accent);
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.code button[hidden] { display: none; }
+
+.pkg {
+  margin: 0 0 1rem;
+  padding: 1.1rem 1.2rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.pkg-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem 1rem; }
+.pkg-version { color: var(--muted); font-size: .95rem; }
+.pkg-desc { margin: .3rem 0 .7rem; }
+.arches { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 .9rem; }
+.arch {
+  padding: .05rem .5rem;
+  font: .8rem/1.5 var(--mono);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.pkg .code { margin-bottom: .7rem; }
+details { margin-top: .2rem; }
+summary { cursor: pointer; color: var(--muted); font-size: .95rem; }
+table { width: 100%; margin-top: .6rem; border-collapse: collapse; font-size: .95rem; }
+th, td { padding: .4rem .5rem .4rem 0; text-align: left; border-top: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; }
+td.ver { font-family: var(--mono); }
+.empty { padding: 1rem 1.2rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 10px; }
+footer { margin-top: 3rem; color: var(--muted); font-size: .9rem; }
+footer code { font-family: var(--mono); word-break: break-word; }
+@media (max-width: 30rem) {
+  body { padding-top: 2rem; }
+  h1 { font-size: 1.7rem; }
+}
 </style>
 </head>
 <body>
-<h1>{html.escape(config['label'])}</h1>
-<p>Add the repository (Debian 12+, Ubuntu 22.04+):</p>
-<pre>sudo install -d -m 0755 /etc/apt/keyrings
-sudo curl -fsSL {base}/key.asc -o /etc/apt/keyrings/agteamdev.asc
-sudo curl -fsSL {base}/agteamdev.sources -o /etc/apt/sources.list.d/agteamdev.sources
+<main>
+<h1>$label</h1>
+<p class="lead">Add the repository once, then install programs and receive their updates with apt.</p>
+
+<h2>Add the repository</h2>
+<p>Works on Debian 12+, Ubuntu 22.04+ and Linux Mint 21+. Run these commands in a terminal:</p>
+<div class="code">
+<pre id="setup">sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL $base/key.asc -o /etc/apt/keyrings/agteamdev.asc
+sudo curl -fsSL $base/agteamdev.sources -o /etc/apt/sources.list.d/agteamdev.sources
 sudo apt update</pre>
-<p>Then install a package with <code>sudo apt install &lt;package&gt;</code>. Updates arrive with <code>sudo apt upgrade</code>.</p>
-<p>Signing key fingerprint: <code>{spaced}</code></p>
-<h2>Packages</h2>
-<table><tr><th>Package</th><th>Version</th><th>Architecture</th></tr>
-{rows}
-</table>
+<button type="button" data-copy="setup" hidden>Copy</button>
+</div>
+
+<h2>Programs</h2>
+$packages
+
+<footer>
+<p>Updated $updated.</p>
+<details>
+<summary>Verify the signing key</summary>
+<p>The repository is signed with the key below. After adding it, you can compare the fingerprint:</p>
+<div class="code">
+<pre id="verify">gpg --show-keys --fingerprint /etc/apt/keyrings/agteamdev.asc</pre>
+<button type="button" data-copy="verify" hidden>Copy</button>
+</div>
+<p><code>$fingerprint</code></p>
+</details>
+</footer>
+</main>
+<script>
+document.querySelectorAll("button[data-copy]").forEach(function (button) {
+  button.hidden = false;
+  button.setAttribute("aria-live", "polite");
+  button.addEventListener("click", function () {
+    var source = document.getElementById(button.dataset.copy);
+    var text = source.textContent.trim();
+    function done(label) {
+      button.textContent = label;
+      setTimeout(function () { button.textContent = "Copy"; }, 1800);
+    }
+    function fallback() {
+      var range = document.createRange();
+      range.selectNodeContents(source);
+      var selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      done("Press Ctrl+C");
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done("Copied"); }, fallback);
+    } else {
+      fallback();
+    }
+  });
+});
+</script>
 </body>
 </html>
-"""
+""")
+
+
+def arch_order(arch):
+    return (arch == "all", arch)
+
+
+def group_packages(debs):
+    """Group files by package: newest version first, architectures per version."""
+    groups = {}
+    for deb in debs:
+        groups.setdefault(deb.package, []).append(deb)
+    result = []
+    for name in sorted(groups):
+        members = groups[name]
+        versions = sorted(
+            {d.version for d in members},
+            key=functools.cmp_to_key(lambda a, b: compare_versions(b, a)),
+        )
+        newest = next(d for d in members if d.version == versions[0])
+        result.append({
+            "name": name,
+            "description": newest.description,
+            "homepage": newest.homepage,
+            "versions": [
+                (v, sorted({d.arch for d in members if d.version == v}, key=arch_order))
+                for v in versions
+            ],
+        })
+    return result
+
+
+def render_package(package, index):
+    esc = html.escape
+    name = esc(package["name"])
+    latest, latest_arches = package["versions"][0]
+    command_id = f"install-{index}"
+    parts = [
+        '<section class="pkg">',
+        f'<div class="pkg-head"><h3>{name}</h3><span class="pkg-version">Version {esc(latest)}</span></div>',
+    ]
+    if package["description"]:
+        parts.append(f'<p class="pkg-desc">{esc(package["description"])}</p>')
+    homepage = package["homepage"]
+    if homepage.startswith(("https://", "http://")):
+        parts.append(f'<p class="pkg-desc"><a href="{esc(homepage, quote=True)}" rel="noopener">Project page</a></p>')
+    parts.append('<div class="arches">' + "".join(f'<span class="arch">{esc(a)}</span>' for a in latest_arches) + "</div>")
+    parts.append(
+        f'<div class="code"><pre id="{command_id}">sudo apt install {name}</pre>'
+        f'<button type="button" data-copy="{command_id}" hidden>Copy</button></div>'
+    )
+    older = package["versions"][1:]
+    if older:
+        rows = "".join(
+            f'<tr><td class="ver">{esc(v)}</td><td>{esc(", ".join(arches))}</td></tr>'
+            for v, arches in older
+        )
+        parts.append(
+            f"<details><summary>Older versions ({len(older)})</summary>"
+            f"<table><tr><th>Version</th><th>Architectures</th></tr>{rows}</table></details>"
+        )
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def write_site_files(config, debs, out, fingerprint):
+    base = config["base_url"].rstrip("/")
+    sources = (
+        "Types: deb\n"
+        f"URIs: {base}/\n"
+        f"Suites: {config['suite']}\n"
+        f"Components: {config['component']}\n"
+        "Signed-By: /etc/apt/keyrings/agteamdev.asc\n"
+    )
+    (out / "agteamdev.sources").write_text(sources)
+
+    packages = group_packages(debs)
+    if packages:
+        body = "\n".join(render_package(p, i) for i, p in enumerate(packages, 1))
+    else:
+        body = '<p class="empty">No programs have been published yet.</p>'
+
+    page = PAGE.substitute(
+        label=html.escape(config["label"]),
+        description=html.escape(config["description"]),
+        base=html.escape(base),
+        packages=body,
+        updated=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        fingerprint=" ".join(fingerprint[i:i + 4] for i in range(0, len(fingerprint), 4)),
+    )
     (out / "index.html").write_text(page)
 
 
