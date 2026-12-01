@@ -17,7 +17,7 @@ sudo apt update
 
 | Package | Description |
 | --- | --- |
-| `protondrive-gui` | Unofficial desktop GUI for the Proton Drive CLI (the official CLI is not included and must be installed separately) |
+| `protondrive-gui` | Desktop client for Proton Drive. The Proton Drive CLI is downloaded during installation, so internet access is needed while installing. Not affiliated with Proton AG |
 | `syscleaner` | System cleaner and diagnostics for Linux Mint, Debian and Ubuntu |
 
 ```bash
