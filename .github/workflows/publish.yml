@@ -2,8 +2,10 @@ name: Publish APT repository
 
 on:
   schedule:
-    # Daily at 04:17 UTC (an off-peak minute; the top of the hour is the busiest).
-    - cron: "17 4 * * *"
+    # Every 6 hours at minute 17 (off-peak; the top of the hour is the busiest).
+    # GitHub may delay or drop scheduled runs, so several attempts per day keep a
+    # missed run from leaving the repository stale for a whole day.
+    - cron: "17 */6 * * *"
   workflow_dispatch:
   push:
     branches: [main]
