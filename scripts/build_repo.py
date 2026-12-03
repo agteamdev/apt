@@ -112,6 +112,8 @@ class Deb:
         self.arch = fields.get("architecture", "")
         self.description = fields.get("description", "")
         self.homepage = fields.get("homepage", "")
+        self.released = ""
+        self.release_url = ""
         self.size = path.stat().st_size
         self.sha256 = sha256_file(path)
         self.rel_path = ""
@@ -176,6 +178,8 @@ def collect(config, token, workdir):
                 key = (deb.package, deb.version, deb.arch)
                 if key in found:
                     continue
+                deb.released = str(release.get("published_at") or "")[:10]
+                deb.release_url = str(release.get("html_url") or "")
                 found[key] = deb
                 added = True
                 log(f"   {tag}: {deb.package} {deb.version} {deb.arch}")
@@ -402,6 +406,7 @@ a { color: var(--accent); }
 .pkg-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem 1rem; }
 .pkg-version { color: var(--muted); font-size: .95rem; }
 .pkg-desc { margin: .3rem 0 .7rem; }
+.pkg-links { display: flex; flex-wrap: wrap; gap: .2rem 1.1rem; margin: 0 0 .8rem; }
 .arches { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 .9rem; }
 .arch {
   padding: .05rem .5rem;
@@ -446,7 +451,7 @@ sudo apt update</pre>
 $packages
 
 <footer>
-<p>Updated $updated.</p>
+<p>Updated <time id="updated" datetime="$updated_iso">$updated</time><span id="updated-ago"></span>.</p>
 <details>
 <summary>Verify the signing key</summary>
 <p>The repository is signed with the key below. After adding it, you can compare the fingerprint:</p>
@@ -459,6 +464,24 @@ $packages
 </footer>
 </main>
 <script>
+(function () {
+  var stamp = document.getElementById("updated");
+  var target = document.getElementById("updated-ago");
+  if (!stamp || !target || !window.Intl || !Intl.RelativeTimeFormat) return;
+  var then = Date.parse(stamp.getAttribute("datetime"));
+  var rtf = new Intl.RelativeTimeFormat("en", { numeric: "always" });
+  function show() {
+    var minutes = Math.floor((Date.now() - then) / 60000);
+    var text;
+    if (minutes < 1) text = "just now";
+    else if (minutes < 60) text = rtf.format(-minutes, "minute");
+    else if (minutes < 2880) text = rtf.format(-Math.floor(minutes / 60), "hour");
+    else text = rtf.format(-Math.floor(minutes / 1440), "day");
+    target.textContent = " (" + text + ")";
+  }
+  show();
+  setInterval(show, 60000);
+})();
 document.querySelectorAll("button[data-copy]").forEach(function (button) {
   button.hidden = false;
   button.setAttribute("aria-live", "polite");
@@ -512,6 +535,8 @@ def group_packages(debs, repos):
             "description": newest.description,
             "homepage": newest.homepage,
             "repo": repos.get(name, ""),
+            "released": newest.released,
+            "notes": newest.release_url,
             "versions": [
                 (v, sorted({d.arch for d in members if d.version == v}, key=arch_order))
                 for v in versions
@@ -525,15 +550,21 @@ def render_package(package, index):
     name = esc(package["name"])
     latest, latest_arches = package["versions"][0]
     command_id = f"install-{index}"
+    released = f" (released {esc(package['released'])})" if package["released"] else ""
     parts = [
         '<section class="pkg">',
-        f'<div class="pkg-head"><h3>{name}</h3><span class="pkg-version">Version {esc(latest)}</span></div>',
+        f'<div class="pkg-head"><h3>{name}</h3><span class="pkg-version">Version {esc(latest)}{released}</span></div>',
     ]
     if package["description"]:
         parts.append(f'<p class="pkg-desc">{esc(package["description"])}</p>')
+    links = []
+    if package["notes"].startswith("https://github.com/"):
+        links.append(f'<a href="{esc(package["notes"], quote=True)}" rel="noopener">Release notes</a>')
     homepage = package["homepage"]
     if homepage.startswith(("https://", "http://")):
-        parts.append(f'<p class="pkg-desc"><a href="{esc(homepage, quote=True)}" rel="noopener">Project page</a></p>')
+        links.append(f'<a href="{esc(homepage, quote=True)}" rel="noopener">Project page</a>')
+    if links:
+        parts.append('<p class="pkg-links">' + "".join(links) + "</p>")
     parts.append('<div class="arches">' + "".join(f'<span class="arch">{esc(a)}</span>' for a in latest_arches) + "</div>")
     parts.append(
         f'<div class="code"><pre id="{command_id}">sudo apt install {name}</pre>'
@@ -569,6 +600,7 @@ def write_site_files(config, debs, out, fingerprint):
 
     repos = {name: source["repo"] for source in config["sources"] for name in source["packages"]}
     packages = group_packages(debs, repos)
+    built = datetime.now(timezone.utc)
     if packages:
         body = "\n".join(render_package(p, i) for i, p in enumerate(packages, 1))
     else:
@@ -579,7 +611,8 @@ def write_site_files(config, debs, out, fingerprint):
         description=html.escape(config["description"]),
         base=html.escape(base),
         packages=body,
-        updated=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        updated=built.strftime("%Y-%m-%d %H:%M UTC"),
+        updated_iso=built.strftime("%Y-%m-%dT%H:%M:%SZ"),
         fingerprint=" ".join(fingerprint[i:i + 4] for i in range(0, len(fingerprint), 4)),
     )
     (out / "index.html").write_text(page)
