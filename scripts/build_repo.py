@@ -13,6 +13,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import shutil
 import string
 import subprocess
@@ -30,6 +31,8 @@ MAX_DEB_BYTES = 200 * 1024 * 1024
 # GitHub Pages sites may not exceed 1 GB; stay below it with a margin.
 MAX_SITE_BYTES = 900 * 1024 * 1024
 CHECKSUM_FIELDS = {"filename", "size", "md5sum", "sha1", "sha256", "sha512"}
+# Private sources are never named in logs unless --show-private is passed (local runs only).
+SHOW_PRIVATE = False
 
 
 class BuildError(Exception):
@@ -114,6 +117,8 @@ class Deb:
         self.homepage = fields.get("homepage", "")
         self.released = ""
         self.release_url = ""
+        self.component = ""
+        self.hidden = False
         self.size = path.stat().st_size
         self.sha256 = sha256_file(path)
         self.rel_path = ""
@@ -139,69 +144,115 @@ def compare_versions(a, b):
     return 0
 
 
+def load_private_sources():
+    """Sources from the APT_PRIVATE_SOURCES secret: kept out of the repository, the page and the logs."""
+    raw = os.environ.get("APT_PRIVATE_SOURCES", "").strip()
+    if not raw:
+        return []
+    try:
+        entries = json.loads(raw)
+        if not isinstance(entries, list):
+            raise ValueError
+        sources = []
+        for entry in entries:
+            component = entry.get("component", "extra")
+            if not (isinstance(entry["repo"], str) and isinstance(entry["packages"], list)
+                    and re.fullmatch(r"[a-z0-9][a-z0-9-]*", str(component))):
+                raise ValueError
+            sources.append({**entry, "component": component, "hidden": True})
+        return sources
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise BuildError("APT_PRIVATE_SOURCES is not valid (details are not printed to keep the log clean)") from None
+
+
 def collect(config, token, workdir):
     """Download the .deb assets of the newest releases of every source."""
-    keep = int(config["keep_versions"])
-    allowed_arches = set(config["architectures"]) | {"all"}
+    default_keep = int(config["keep_versions"])
+    limits = {}
     found = {}
 
     for source in config["sources"]:
-        repo = source["repo"]
-        allowed_packages = set(source["packages"])
-        with_debs = 0
-        log(f"== {repo}")
-        for release in fetch_releases(repo, token):
-            if release.get("draft"):
-                continue
-            if release.get("prerelease") and not source.get("prereleases", False):
-                continue
-            tag = release.get("tag_name", "?")
-            assets = [a for a in release.get("assets", []) if a.get("name", "").endswith(".deb")]
-            if not assets:
-                log(f"   {tag}: no .deb assets, skipped")
-                continue
-            added = False
-            for asset in assets:
-                target = workdir / f"{len(found)}-{asset['name']}"
-                download(asset["browser_download_url"], target)
-                try:
-                    deb = read_deb(target)
-                except ValueError as exc:
-                    warn(f"{repo} {tag} {asset['name']}: {exc}; skipped")
-                    continue
-                if deb.package not in allowed_packages:
-                    warn(f"{repo} {tag} {asset['name']}: package '{deb.package}' is not in the allowlist {sorted(allowed_packages)}; skipped")
-                    continue
-                if deb.arch not in allowed_arches:
-                    warn(f"{repo} {tag} {asset['name']}: architecture '{deb.arch}' is not enabled in config.json; skipped")
-                    continue
-                key = (deb.package, deb.version, deb.arch)
-                if key in found:
-                    continue
-                deb.released = str(release.get("published_at") or "")[:10]
-                deb.release_url = str(release.get("html_url") or "")
-                found[key] = deb
-                added = True
-                log(f"   {tag}: {deb.package} {deb.version} {deb.arch}")
-            if added:
-                with_debs += 1
-            if with_debs >= keep:
-                break
-        if with_debs == 0:
-            log("   no usable .deb found yet")
+        limits.update({name: int(source.get("keep_versions", default_keep)) for name in source["packages"]})
+        try:
+            collect_source(source, config, token, workdir, found)
+        except BuildError:
+            if source.get("hidden") and not SHOW_PRIVATE:
+                raise BuildError("a private source failed (run locally with --show-private for details)") from None
+            raise
 
-    return prune(list(found.values()), keep)
+    return prune(list(found.values()), limits, default_keep)
 
 
-def prune(debs, keep):
-    """Keep only the newest `keep` versions of every package and architecture."""
+def collect_source(source, config, token, workdir, found):
+    hidden = bool(source.get("hidden"))
+    quiet = hidden and not SHOW_PRIVATE
+    component = source.get("component", config["component"])
+    allowed_arches = set(config["architectures"]) | {"all"}
+    allowed_packages = set(source["packages"])
+    keep = int(source.get("keep_versions", config["keep_versions"]))
+    repo = source["repo"]
+
+    def say(message):
+        if not quiet:
+            log(message)
+
+    def complain(message):
+        warn("A private source skipped a file (run locally with --show-private for details)" if quiet else message)
+
+    say(f"== {repo}")
+    with_debs = 0
+    for release in fetch_releases(repo, token):
+        if release.get("draft"):
+            continue
+        if release.get("prerelease") and not source.get("prereleases", False):
+            continue
+        tag = release.get("tag_name", "?")
+        assets = [a for a in release.get("assets", []) if a.get("name", "").endswith(".deb")]
+        if not assets:
+            say(f"   {tag}: no .deb assets, skipped")
+            continue
+        added = False
+        for asset in assets:
+            target = workdir / f"{len(found)}-{asset['name']}"
+            download(asset["browser_download_url"], target)
+            try:
+                deb = read_deb(target)
+            except ValueError as exc:
+                complain(f"{repo} {tag} {asset['name']}: {exc}; skipped")
+                continue
+            if deb.package not in allowed_packages:
+                complain(f"{repo} {tag} {asset['name']}: package '{deb.package}' is not in the allowlist {sorted(allowed_packages)}; skipped")
+                continue
+            if deb.arch not in allowed_arches:
+                complain(f"{repo} {tag} {asset['name']}: architecture '{deb.arch}' is not enabled in config.json; skipped")
+                continue
+            key = (deb.package, deb.version, deb.arch)
+            if key in found:
+                continue
+            deb.released = str(release.get("published_at") or "")[:10]
+            deb.release_url = str(release.get("html_url") or "")
+            deb.component = component
+            deb.hidden = hidden
+            found[key] = deb
+            added = True
+            say(f"   {tag}: {deb.package} {deb.version} {deb.arch}")
+        if added:
+            with_debs += 1
+        if with_debs >= keep:
+            break
+    if with_debs == 0:
+        say("   no usable .deb found yet")
+
+
+def prune(debs, limits, default_keep):
+    """Keep only the newest versions of every package and architecture (limit per package)."""
     groups = {}
     for deb in debs:
         groups.setdefault((deb.package, deb.arch), []).append(deb)
     result = []
     for group in groups.values():
         group.sort(key=functools.cmp_to_key(lambda x, y: compare_versions(y.version, x.version)))
-        result.extend(group[:keep])
+        result.extend(group[:limits.get(group[0].package, default_keep)])
     return result
 
 
@@ -209,7 +260,7 @@ def prune(debs, keep):
 
 def pool_name(deb):
     version = deb.version.split(":", 1)[-1]
-    return f"pool/main/{deb.package}/{deb.package}_{version}_{deb.arch}.deb"
+    return f"pool/{deb.component}/{deb.package}/{deb.package}_{version}_{deb.arch}.deb"
 
 
 def packages_stanza(deb):
@@ -233,23 +284,25 @@ def write_gz(path, data):
 
 def build_indexes(config, debs, out):
     suite = config["suite"]
-    component = config["component"]
+    main_component = config["component"]
+    components = [main_component] + sorted({d.component for d in debs} - {main_component})
     dist = out / "dists" / suite
     entries = []
 
-    for arch in config["architectures"]:
-        directory = dist / component / f"binary-{arch}"
-        directory.mkdir(parents=True)
-        selected = sorted(
-            (d for d in debs if d.arch in (arch, "all")),
-            key=lambda d: (d.package, d.rel_path),
-        )
-        text = "\n".join(packages_stanza(d) for d in selected).encode()
-        (directory / "Packages").write_bytes(text)
-        write_gz(directory / "Packages.gz", text)
-        for name in ("Packages", "Packages.gz"):
-            file = directory / name
-            entries.append((sha256_file(file), file.stat().st_size, f"{component}/binary-{arch}/{name}"))
+    for component in components:
+        for arch in config["architectures"]:
+            directory = dist / component / f"binary-{arch}"
+            directory.mkdir(parents=True)
+            selected = sorted(
+                (d for d in debs if d.component == component and d.arch in (arch, "all")),
+                key=lambda d: (d.package, d.rel_path),
+            )
+            text = "\n".join(packages_stanza(d) for d in selected).encode()
+            (directory / "Packages").write_bytes(text)
+            write_gz(directory / "Packages.gz", text)
+            for name in ("Packages", "Packages.gz"):
+                file = directory / name
+                entries.append((sha256_file(file), file.stat().st_size, f"{component}/binary-{arch}/{name}"))
 
     now = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S UTC")
     release = [
@@ -259,7 +312,7 @@ def build_indexes(config, debs, out):
         f"Codename: {suite}",
         f"Date: {now}",
         f"Architectures: {' '.join(config['architectures'])}",
-        f"Components: {component}",
+        f"Components: {' '.join(components)}",
         f"Description: {config['description']}",
         "SHA256:",
     ]
@@ -599,7 +652,7 @@ def write_site_files(config, debs, out, fingerprint):
     (out / "agteamdev.sources").write_text(sources)
 
     repos = {name: source["repo"] for source in config["sources"] for name in source["packages"]}
-    packages = group_packages(debs, repos)
+    packages = group_packages([d for d in debs if not d.hidden], repos)
     built = datetime.now(timezone.utc)
     if packages:
         body = "\n".join(render_package(p, i) for i, p in enumerate(packages, 1))
@@ -624,13 +677,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--out", default="_site")
+    parser.add_argument("--show-private", action="store_true", help="print details of private sources (local runs only)")
     args = parser.parse_args()
+    global SHOW_PRIVATE
+    SHOW_PRIVATE = args.show_private
 
     config = json.loads(Path(args.config).read_text())
     for key in ("origin", "label", "description", "base_url", "suite", "component",
                 "architectures", "keep_versions", "sources"):
         if key not in config:
             raise BuildError(f"config.json lacks '{key}'")
+    config["sources"] = config["sources"] + load_private_sources()
 
     out = Path(args.out)
     if out.exists():
