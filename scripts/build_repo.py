@@ -285,7 +285,10 @@ def write_gz(path, data):
 def build_indexes(config, debs, out):
     suite = config["suite"]
     main_component = config["component"]
-    components = [main_component] + sorted({d.component for d in debs} - {main_component})
+    # Every configured component is declared even while it is empty: a client that already asked for it
+    # (for example "main extra") would otherwise get a warning on every apt update.
+    wanted = {source.get("component", main_component) for source in config["sources"]} | {d.component for d in debs}
+    components = [main_component] + sorted(wanted - {main_component})
     dist = out / "dists" / suite
     entries = []
 
