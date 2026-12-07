@@ -145,6 +145,14 @@ def compare_versions(a, b):
     return 0
 
 
+def set_output(name, value):
+    """Expose a value to later workflow steps (no-op outside GitHub Actions)."""
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a") as handle:
+            handle.write(f"{name}={value}\n")
+
+
 class AssetCache:
     """Remembers downloaded release assets between runs.
 
@@ -213,11 +221,8 @@ class AssetCache:
         (self.directory / "manifest.json").write_text(json.dumps({"assets": self.records}, sort_keys=True))
         changed = after != self.before
         log(f"Downloads: {self.downloaded} new, {self.reused} reused from the cache")
-        output = os.environ.get("GITHUB_OUTPUT")
-        if output:
-            key = "debs-" + hashlib.sha256(after.encode()).hexdigest()[:16]
-            with open(output, "a") as handle:
-                handle.write(f"cache_changed={'true' if changed else 'false'}\ncache_key={key}\n")
+        set_output("cache_changed", "true" if changed else "false")
+        set_output("cache_key", "debs-" + hashlib.sha256(after.encode()).hexdigest()[:16])
 
 
 def load_private_sources():
@@ -354,6 +359,37 @@ def prune(debs, limits, default_keep):
 
 
 # ---------------------------------------------------------------- indexes
+
+def content_hash(config, debs):
+    """One opaque hash of everything the published site is built from.
+
+    It covers the packages, the configuration (private sources included, but only as a hash) and
+    this script, so a change to any of them is published and an unchanged repository is not.
+    """
+    entries = sorted(
+        [d.component, d.package, d.version, d.arch, d.sha256, d.released, d.release_url, d.hidden]
+        for d in debs
+    )
+    material = json.dumps(
+        {
+            "script": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "config": config,
+            "packages": entries,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def published_hash(base_url):
+    """The hash of the site that is live right now, or None when it cannot be determined."""
+    try:
+        request = urllib.request.Request(base_url.rstrip("/") + "/status.json", headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response).get("hash")
+    except (urllib.error.URLError, TimeoutError, ValueError, AttributeError):
+        return None
+
 
 def pool_name(deb):
     version = deb.version.split(":", 1)[-1]
@@ -601,6 +637,7 @@ sudo apt update</pre>
 </div>
 
 <h2>Programs</h2>
+<p class="muted">The latest version of each program. This repository checks for new releases automatically.</p>
 $packages
 
 <footer>
@@ -706,7 +743,7 @@ def render_package(package, index):
     released = f" (released {esc(package['released'])})" if package["released"] else ""
     parts = [
         '<section class="pkg">',
-        f'<div class="pkg-head"><h3>{name}</h3><span class="pkg-version">Version {esc(latest)}{released}</span></div>',
+        f'<div class="pkg-head"><h3>{name}</h3><span class="pkg-version">Latest version {esc(latest)}{released}</span></div>',
     ]
     if package["description"]:
         parts.append(f'<p class="pkg-desc">{esc(package["description"])}</p>')
@@ -779,6 +816,8 @@ def main():
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--out", default="_site")
     parser.add_argument("--cache", help="directory that keeps downloaded packages between runs")
+    parser.add_argument("--force", action="store_true", help="publish even if nothing changed")
+    parser.add_argument("--published-url", help="where the live site is (default: base_url of the configuration)")
     parser.add_argument("--show-private", action="store_true", help="print details of private sources (local runs only)")
     args = parser.parse_args()
     global SHOW_PRIVATE
@@ -801,6 +840,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="debs-") as tmp:
         debs = collect(config, token, Path(tmp), cache)
         cache.finish(debs)
+        current = content_hash(config, debs)
+        force = args.force or os.environ.get("FORCE_PUBLISH") == "true"
+        if not force and current == published_hash(args.published_url or config["base_url"]):
+            log("Nothing changed since the last publication; the site is left as it is")
+            set_output("publish", "false")
+            return
         for deb in debs:
             deb.rel_path = pool_name(deb)
             target = out / deb.rel_path
@@ -814,6 +859,11 @@ def main():
     dist = build_indexes(config, debs, out)
     fingerprint = sign(dist, out)
     write_site_files(config, debs, out, fingerprint)
+    (out / "status.json").write_text(json.dumps({
+        "hash": current,
+        "published": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }) + "\n")
+    set_output("publish", "true")
     log(f"Done: {len(debs)} package file(s), {total // 1024} KiB, key {fingerprint}")
 
 

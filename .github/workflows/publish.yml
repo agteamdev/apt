@@ -7,6 +7,11 @@ on:
     # missed run from leaving the repository stale for a whole day.
     - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even if nothing changed"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -24,6 +29,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.build.outputs.publish }}
     steps:
       - uses: actions/checkout@v6
 
@@ -50,6 +57,7 @@ jobs:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
           APT_PRIVATE_SOURCES: ${{ secrets.APT_PRIVATE_SOURCES }}
+          FORCE_PUBLISH: ${{ inputs.force }}
         run: python3 scripts/build_repo.py --out _site --cache .cache/debs
 
       - name: Save cached packages
@@ -59,12 +67,15 @@ jobs:
           path: .cache/debs
           key: ${{ steps.build.outputs.cache_key }}
 
+      # When nothing changed since the last publication the site is left as it is.
       - uses: actions/upload-pages-artifact@v5
+        if: steps.build.outputs.publish == 'true'
         with:
           path: _site
 
   deploy:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -79,7 +90,8 @@ jobs:
   # GitHub disables scheduled workflows of public repositories after 60 days
   # without repository activity. A small marker commit every 14 days prevents that.
   keepalive:
-    needs: deploy
+    needs: [build, deploy]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.deploy.result != 'failure' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
