@@ -6,7 +6,7 @@
   "suite": "stable",
   "component": "main",
   "architectures": ["amd64", "arm64"],
-  "keep_versions": 3,
+  "keep_versions": 1,
   "sources": [
     {
       "repo": "al3xg0r/protondrive-gui",

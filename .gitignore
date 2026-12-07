@@ -1,4 +1,5 @@
 _site/
+.cache/
 *.asc
 *.gpg
 *.key

@@ -119,6 +119,7 @@ class Deb:
         self.release_url = ""
         self.component = ""
         self.hidden = False
+        self.asset_id = ""
         self.size = path.stat().st_size
         self.sha256 = sha256_file(path)
         self.rel_path = ""
@@ -144,6 +145,81 @@ def compare_versions(a, b):
     return 0
 
 
+class AssetCache:
+    """Remembers downloaded release assets between runs.
+
+    An asset that was already seen (same id and size) is never downloaded again, so the
+    download counters of the program repositories are not inflated by this repository's
+    scheduled runs. Without a cache directory every asset is downloaded on every run.
+    """
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.records = {}
+        self.seen = set()
+        self.downloaded = 0
+        self.reused = 0
+        self.before = None
+        if directory:
+            directory.mkdir(parents=True, exist_ok=True)
+            try:
+                self.records = json.loads((directory / "manifest.json").read_text())["assets"]
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                self.records = {}
+            self.before = self.snapshot()
+
+    def snapshot(self):
+        files = sorted(path.name for path in self.directory.glob("*.deb"))
+        return json.dumps({"assets": self.records, "files": files}, sort_keys=True)
+
+    def record_for(self, asset):
+        """What is known about this exact asset from an earlier run, if anything."""
+        if not self.directory or asset.get("id") is None:
+            return None
+        self.seen.add(str(asset["id"]))
+        record = self.records.get(str(asset["id"]))
+        return record if record and record.get("size") == asset.get("size") else None
+
+    def path_for(self, asset):
+        return self.directory / f"{asset['id']}.deb"
+
+    def remember(self, asset, deb=None):
+        if self.directory and asset.get("id") is not None:
+            self.records[str(asset["id"])] = {
+                "size": asset.get("size"),
+                "package": deb.package if deb else "",
+                "version": deb.version if deb else "",
+                "arch": deb.arch if deb else "",
+                "sha256": deb.sha256 if deb else "",
+            }
+
+    def keep(self, asset, downloaded_path):
+        """Move a freshly downloaded, accepted asset into the cache and return its new path."""
+        if not self.directory or asset.get("id") is None:
+            return downloaded_path
+        shutil.move(str(downloaded_path), self.path_for(asset))
+        return self.path_for(asset)
+
+    def finish(self, debs):
+        """Drop what is no longer needed, save the manifest and report whether the cache changed."""
+        if not self.directory:
+            return
+        wanted = {d.asset_id for d in debs if d.asset_id}
+        for file in self.directory.glob("*.deb"):
+            if file.stem not in wanted:
+                file.unlink()
+        self.records = {key: value for key, value in self.records.items() if key in self.seen or key in wanted}
+        after = self.snapshot()
+        (self.directory / "manifest.json").write_text(json.dumps({"assets": self.records}, sort_keys=True))
+        changed = after != self.before
+        log(f"Downloads: {self.downloaded} new, {self.reused} reused from the cache")
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output:
+            key = "debs-" + hashlib.sha256(after.encode()).hexdigest()[:16]
+            with open(output, "a") as handle:
+                handle.write(f"cache_changed={'true' if changed else 'false'}\ncache_key={key}\n")
+
+
 def load_private_sources():
     """Sources from the APT_PRIVATE_SOURCES secret: kept out of the repository, the page and the logs."""
     raw = os.environ.get("APT_PRIVATE_SOURCES", "").strip()
@@ -165,7 +241,7 @@ def load_private_sources():
         raise BuildError("APT_PRIVATE_SOURCES is not valid (details are not printed to keep the log clean)") from None
 
 
-def collect(config, token, workdir):
+def collect(config, token, workdir, cache):
     """Download the .deb assets of the newest releases of every source."""
     default_keep = int(config["keep_versions"])
     limits = {}
@@ -174,7 +250,7 @@ def collect(config, token, workdir):
     for source in config["sources"]:
         limits.update({name: int(source.get("keep_versions", default_keep)) for name in source["packages"]})
         try:
-            collect_source(source, config, token, workdir, found)
+            collect_source(source, config, token, workdir, found, cache)
         except BuildError:
             if source.get("hidden") and not SHOW_PRIVATE:
                 raise BuildError("a private source failed (run locally with --show-private for details)") from None
@@ -183,7 +259,7 @@ def collect(config, token, workdir):
     return prune(list(found.values()), limits, default_keep)
 
 
-def collect_source(source, config, token, workdir, found):
+def collect_source(source, config, token, workdir, found, cache):
     hidden = bool(source.get("hidden"))
     quiet = hidden and not SHOW_PRIVATE
     component = source.get("component", config["component"])
@@ -213,19 +289,39 @@ def collect_source(source, config, token, workdir, found):
             continue
         added = False
         for asset in assets:
-            target = workdir / f"{len(found)}-{asset['name']}"
-            download(asset["browser_download_url"], target)
-            try:
-                deb = read_deb(target)
-            except ValueError as exc:
-                complain(f"{repo} {tag} {asset['name']}: {exc}; skipped")
-                continue
-            if deb.package not in allowed_packages:
-                complain(f"{repo} {tag} {asset['name']}: package '{deb.package}' is not in the allowlist {sorted(allowed_packages)}; skipped")
-                continue
-            if deb.arch not in allowed_arches:
-                complain(f"{repo} {tag} {asset['name']}: architecture '{deb.arch}' is not enabled in config.json; skipped")
-                continue
+            record = cache.record_for(asset)
+            deb = None
+            if record:
+                if not record["package"] or record["package"] not in allowed_packages or record["arch"] not in allowed_arches:
+                    say(f"   {tag}: {asset['name']} was skipped on an earlier run, not downloading it again")
+                    continue
+                if cache.path_for(asset).exists():
+                    try:
+                        deb = read_deb(cache.path_for(asset))
+                    except ValueError:
+                        deb = None
+                    if deb is not None and deb.sha256 != record.get("sha256"):
+                        deb = None
+                    if deb is not None:
+                        cache.reused += 1
+            if deb is None:
+                target = workdir / f"{len(found)}-{asset['name']}"
+                download(asset["browser_download_url"], target)
+                cache.downloaded += 1
+                try:
+                    deb = read_deb(target)
+                except ValueError as exc:
+                    cache.remember(asset)
+                    complain(f"{repo} {tag} {asset['name']}: {exc}; skipped")
+                    continue
+                cache.remember(asset, deb)
+                if deb.package not in allowed_packages:
+                    complain(f"{repo} {tag} {asset['name']}: package '{deb.package}' is not in the allowlist {sorted(allowed_packages)}; skipped")
+                    continue
+                if deb.arch not in allowed_arches:
+                    complain(f"{repo} {tag} {asset['name']}: architecture '{deb.arch}' is not enabled in config.json; skipped")
+                    continue
+                deb.path = cache.keep(asset, target)
             key = (deb.package, deb.version, deb.arch)
             if key in found:
                 continue
@@ -233,6 +329,7 @@ def collect_source(source, config, token, workdir, found):
             deb.release_url = str(release.get("html_url") or "")
             deb.component = component
             deb.hidden = hidden
+            deb.asset_id = str(asset.get("id", "")) if cache.directory else ""
             found[key] = deb
             added = True
             say(f"   {tag}: {deb.package} {deb.version} {deb.arch}")
@@ -638,7 +735,8 @@ def render_package(package, index):
         )
     if package["repo"]:
         url = html.escape(f"https://github.com/{package['repo']}/releases", quote=True)
-        parts.append(f'<p class="more">Even older versions are listed in <a href="{url}" rel="noopener">all releases on GitHub</a>.</p>')
+        lead = "Even older versions are" if older else "Older versions are"
+        parts.append(f'<p class="more">{lead} listed in <a href="{url}" rel="noopener">all releases on GitHub</a>.</p>')
     parts.append("</section>")
     return "\n".join(parts)
 
@@ -680,6 +778,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--out", default="_site")
+    parser.add_argument("--cache", help="directory that keeps downloaded packages between runs")
     parser.add_argument("--show-private", action="store_true", help="print details of private sources (local runs only)")
     args = parser.parse_args()
     global SHOW_PRIVATE
@@ -698,8 +797,10 @@ def main():
     out.mkdir(parents=True)
 
     token = os.environ.get("GITHUB_TOKEN") or None
+    cache = AssetCache(Path(args.cache) if args.cache else None)
     with tempfile.TemporaryDirectory(prefix="debs-") as tmp:
-        debs = collect(config, token, Path(tmp))
+        debs = collect(config, token, Path(tmp), cache)
+        cache.finish(debs)
         for deb in debs:
             deb.rel_path = pool_name(deb)
             target = out / deb.rel_path

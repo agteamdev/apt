@@ -34,13 +34,30 @@ jobs:
             exit 1
           fi
 
+      # Downloaded packages are kept between runs, so releases that did not change are
+      # not downloaded again (which would also inflate their download counters).
+      - name: Restore cached packages
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/debs
+          key: debs-restore-only
+          restore-keys: debs-
+
       - name: Build and sign the repository
+        id: build
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
           APT_PRIVATE_SOURCES: ${{ secrets.APT_PRIVATE_SOURCES }}
-        run: python3 scripts/build_repo.py --out _site
+        run: python3 scripts/build_repo.py --out _site --cache .cache/debs
+
+      - name: Save cached packages
+        if: steps.build.outputs.cache_changed == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/debs
+          key: ${{ steps.build.outputs.cache_key }}
 
       - uses: actions/upload-pages-artifact@v5
         with:
